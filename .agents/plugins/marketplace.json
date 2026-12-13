@@ -1,0 +1,17 @@
+{
+  "name": "endnote-research-local",
+  "plugins": [
+    {
+      "name": "endnote-research",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "source": {
+        "source": "local",
+        "path": "."
+      },
+      "category": "Productivity"
+    }
+  ]
+}

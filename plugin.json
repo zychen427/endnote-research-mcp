@@ -1,0 +1,30 @@
+{
+  "name": "endnote-research",
+  "description": "本机EndNote X9科研文献导入、主题分组、中文标题和有证据的主要结论维护。",
+  "author": {
+    "name": "Personal research workspace"
+  },
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "defaultPrompt": [
+          "将指定DOI导入EndNote，按研究主题分组，补全中文标题和有来源的主要结论。",
+          "补全示例库中的空白中文题名与主要结论，保留已有人工内容。"
+        ],
+        "longDescription": "通过本机EndNote X9接口导入期刊文献并去重，创建主题和批次原生分组，将中文题名与有来源结论写入现有栏目；完整副本验证和备份提交。",
+        "composerIcon": "./assets/logo.svg",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "category": "Productivity",
+        "developerName": "Personal research workspace",
+        "logo": "./assets/logo.svg",
+        "shortDescription": "导入分组文献，补全中文题名与证据结论",
+        "displayName": "EndNote科研管理"
+      }
+    }
+  },
+  "version": "0.1.8"
+}

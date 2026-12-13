@@ -1,0 +1,12 @@
+.runtime.json
+__pycache__/
+*.pyc
+.venv/
+runtime/
+state/
+*.enl
+*.Data/
+*.request.json
+*.result.json
+installation_backup/
+*.zip

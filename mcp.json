@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "endnote-research": {
+      "type": "stdio",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${PLUGIN_ROOT}/server/launch.ps1"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "command": "powershell"
+    }
+  },
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+}
