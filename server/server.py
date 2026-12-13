@@ -1,6 +1,7 @@
 """Local EndNote tools; stdout is reserved for MCP messages."""
 from __future__ import annotations
 import os
+import json
 from pathlib import Path
 import subprocess
 from typing import Literal, Any
@@ -84,7 +85,8 @@ def endnote_environment() -> dict[str, Any]:
         ref = ET.parse(table).getroot().find("RefType[@id='0']")
         if ref is not None:
             labels = {f.get("id"): f.text for f in ref.findall("Fields/Field") if f.get("id") in {"25", "46", "49"}}
-    return {"endnote_dir": str(core.ENDNOTE), "version": core.engine_version(),
+    return {"plugin_version": json.loads((core.PACKAGE / "plugin.json").read_text(encoding="utf-8-sig"))["version"],
+            "endnote_dir": str(core.ENDNOTE), "version": core.engine_version(),
             "default_library": core.DEFAULT_LIBRARY, "state_directory": str(core.STATE),
             "field_labels": labels, "writes_require_closed_library": True,
             "supported_native_write_version": "19.1/X9", "ai_processing": "Codex model guided by the bundled Skill"}
@@ -132,6 +134,21 @@ def endnote_import_dois(session: str, dois: list[str], batch_name: str = "", top
         raise ValueError("Supply 1..200 DOIs.")
     items = [core.fetch_doi(doi) for doi in dois]
     return core.import_records(session, items, batch_name, topic_groups)
+
+
+@mcp.tool(annotations=READ)
+def endnote_preview_import(session: str, references: list[Reference] | None = None,
+                           path: str = "", format: Literal["ris", "xml"] | None = None) -> dict[str, Any]:
+    """Preview verified records OR a RIS/XML path and format against a staged library. No inserts or groups. Rows start at 1. Import repeats checks."""
+    if references is not None:
+        if path or format:
+            raise ValueError("Supply references or a file, not both.")
+        items = [r.model_dump() for r in references]
+    else:
+        if not path or not format:
+            raise ValueError("File preview requires path and format.")
+        items = core.parse_ris(path) if format == "ris" else core.parse_xml(path)
+    return core.preview_import(session, items)
 
 
 @mcp.tool(annotations=STAGE)

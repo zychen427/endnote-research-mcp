@@ -22,6 +22,6 @@
     "name": "Personal research workspace"
   },
   "skills": "./skills/",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "mcpServers": "./mcp.json"
 }

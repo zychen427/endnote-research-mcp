@@ -22,6 +22,10 @@ async def main():
             tools = await session.list_tools()
             env = await session.call_tool("endnote_environment", {})
             assert not env.isError, env
+            version = json.loads((Path(args.plugin) / "plugin.json").read_text(encoding="utf-8-sig"))["version"]
+            assert env.structuredContent["plugin_version"] == version
+            preview = next(t for t in tools.tools if t.name == "endnote_preview_import")
+            assert preview.annotations.readOnlyHint
             result = {"server": init.serverInfo.model_dump(), "tool_count": len(tools.tools), "tools": [t.name for t in tools.tools], "environment": env.model_dump(mode="json")}
             if args.native_library:
                 native = await session.call_tool("endnote_inspect_native", {"library": args.native_library})

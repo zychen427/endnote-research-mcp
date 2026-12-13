@@ -404,7 +404,10 @@ def assign_group(p, name, ids, group_set="科研主题"):
 
 
 def normalize_doi(value):
-    s = urllib.parse.unquote(str(value or "").strip())
+    s = re.sub(r"^doi:\s*", "", str(value or "").strip(), flags=re.I)
+    if re.match(r"^https?://(?:dx\.)?doi\.org/", s, re.I):
+        s = urllib.parse.urlsplit(s).path[1:]
+    s = urllib.parse.unquote(s, errors="strict")
     s = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", s, flags=re.I).strip()
     if s and not re.fullmatch(r"10\.\d{4,9}/\S+", s, re.I):
         raise ValueError("Invalid DOI.")
@@ -420,7 +423,7 @@ def fetch_doi(doi):
     if not doi:
         raise ValueError("DOI is required.")
     endpoint = "https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="")
-    req = urllib.request.Request(endpoint, headers={"User-Agent": "EndNoteResearch/0.1.0 (local research metadata client)", "Accept": "application/json"})
+    req = urllib.request.Request(endpoint, headers={"User-Agent": "EndNoteResearch/0.1.9 (local research metadata client)", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as response:
         item = json.loads(response.read(5 * 1024 * 1024))["message"]
     if normalize_doi(item.get("DOI")) != doi:
@@ -442,6 +445,7 @@ def parse_ris(path: str):
         match = re.match(r"^([A-Z0-9]{2})\s{2}-\s?(.*)$", line)
         if match:
             tag, value = match.groups()
+            value = value.strip()
             if tag == "TY":
                 if tags:
                     raise ValueError("RIS record missing ER separator.")
@@ -496,10 +500,14 @@ def title_key(title):
 
 
 def pdf_identity(text, title, doi):
-    # A DOI occurring only in the reference list is not sufficient identity evidence.
-    front = text.split("[PDF page 3]", 1)[0]
+    # Require both identifiers before the bibliography, within the first two pages.
+    front = re.split(r"\[PDF page 3\]|^\s*(?:references(?: and notes)?|bibliography|参考文献)\s*$",
+                     text, maxsplit=1, flags=re.I | re.M)[0]
     key = title_key(title)
-    return bool(doi and key and key in title_key(front) and doi in re.sub(r"\s+", "", text).lower())
+    if not doi or not key or key not in title_key(front):
+        return False
+    token = re.escape(normalize_doi(doi))
+    return bool(re.search(r"(?<![\w.])" + token + r"(?=$|\s|[.,;:)\]]+(?:\s|$)|[?#])", front, re.I))
 
 
 def repair_metadata(session, record_id, doi):
@@ -528,54 +536,97 @@ def repair_metadata(session, record_id, doi):
         return {"record_id": record_id, "filled_fields": list(values), "doi": metadata["electronic_resource_number"], "metadata_source": metadata["metadata_source"]}
 
 
-def import_records(session, items, batch_name="", topic_groups=None):
+def plan_import(existing, items):
+    """Use record IDs for stored rows and input positions for pending inserts."""
     if not 1 <= len(items) <= 200:
         raise ValueError("Import 1..200 journal articles per batch.")
-    # Validate entire request before the first insert.
-    for item in items:
-        if not str(item.get("title", "")).strip() or item.get("reference_type", 0) != 0:
-            raise ValueError("A verified title and journal-article reference type (0) are required.")
-        for col in TEXT_COLUMNS:
-            sqltext(item.get(col, ""))
-        normalize_doi(item.get("electronic_resource_number"))
-    with mutation(session, "import_records") as p:
-        existing = []
-        offset = 0
-        while True:
-            page = records(p, offset=offset, limit=500)
-            existing.extend(page)
-            if len(page) < 500:
-                break
-            offset += 500
-        doi_index = {}
-        title_index = {}
-        for r in existing:
-            try:
-                doi = normalize_doi(r["electronic_resource_number"])
-            except ValueError:
-                doi = ""
-            if doi:
-                doi_index.setdefault(doi, []).append(int(r["id"]))
-            title_index.setdefault((title_key(r["title"]), r["year"]), []).append(int(r["id"]))
-        imported, duplicates = [], []
-        for item in items:
+    by_doi, by_title = {}, {}
+
+    def index(row, target):
+        raw = row.get("electronic_resource_number") or ""
+        try:
+            doi = normalize_doi(raw)
+        except ValueError:
+            doi = None
+        title = title_key(row["title"])
+        year = str(row.get("year") or "").strip()
+        entry = (target, doi, title)
+        if doi:
+            by_doi.setdefault(doi, []).append(entry)
+        if title:
+            by_title.setdefault((title, year), []).append(entry)
+
+    for row in existing:
+        index(row, {"id": int(row["id"])})
+    result = []
+    for i, item in enumerate(items, 1):
+        row = {"row": i, "title": item.get("title") or ""}
+        result.append(row)
+        try:
+            title = title_key(row["title"])
+            if not title or item.get("reference_type", 0) != 0:
+                raise ValueError("A journal article with a usable title is required.")
+            for col in TEXT_COLUMNS:
+                sqltext(item.get(col, ""))
             doi = normalize_doi(item.get("electronic_resource_number"))
-            key = (title_key(item["title"]), str(item.get("year", "")))
-            match = doi_index.get(doi, []) if doi else []
-            if not match:
-                match = title_index.get(key, [])
-                if doi and match:
-                    conflicts = [r for r in existing if int(r["id"]) in match and r.get("electronic_resource_number") and r["electronic_resource_number"].lower() != doi]
-                    if conflicts:
-                        raise ValueError("Identical title/year has a different DOI; resolve the conflict before import.")
-            if len(match) > 1:
-                raise ValueError("Ambiguous existing duplicate; resolve it before import.")
-            if match:
-                rid = match[0]
+            row["doi"] = doi
+            year = str(item.get("year") or "").strip()
+            exact = by_doi.get(doi, [])
+            matches = exact or by_title.get((title, year), [])
+            if len(matches) > 1:
+                raise ValueError("Multiple records match.")
+            if matches:
+                target, old_doi, old_title = matches[0]
+                if exact and old_title != title:
+                    raise ValueError("Same DOI but different title.")
+                if not exact and (old_doi is None or (doi and old_doi and doi != old_doi)):
+                    raise ValueError("Same title/year but conflicting or invalid DOI.")
+                row.update(action="duplicate", **target)
+            else:
+                row.update(action="insert")
+                index(item, {"same_as_row": i})
+        except ValueError as exc:
+            row.update(action="conflict", reason=str(exc))
+    totals = {k: sum(r["action"] == k for r in result) for k in ("insert", "duplicate", "conflict")}
+    return {"rows": result, "counts": totals, "can_import": not totals["conflict"]}
+
+
+def _identities(p):
+    # Avoid reading abstracts, notes and attachment links for duplicate detection.
+    fields = ("id", "title", "year", "electronic_resource_number")
+    offset = 0
+    while True:
+        query = "SELECT " + ",".join(fields) + f" FROM refs ORDER BY id LIMIT {offset},500"
+        page = bridge(p / "data", [query])[0]["rows"]
+        yield from (dict(zip(fields, row)) for row in page)
+        if len(page) < 500:
+            break
+        offset += 500
+
+
+def preview_import(session, items):
+    p = session_dir(session)
+    with locked(p):
+        if load(p / "session.json")["status"] != "staged":
+            raise ValueError("Begin a new staged session.")
+        return plan_import(_identities(p), items)
+
+
+def import_records(session, items, batch_name="", topic_groups=None):
+    with mutation(session, "import_records") as p:
+        plan = plan_import(_identities(p), items)
+        if not plan["can_import"]:
+            raise ValueError("; ".join(f"Row {r['row']}: {r['reason']}" for r in plan["rows"] if r["action"] == "conflict"))
+        imported, duplicates, inserted_ids = [], [], {}
+        for item, row in zip(items, plan["rows"]):
+            doi = row["doi"]
+            if row["action"] == "duplicate":
+                rid = row["id"] if "id" in row else inserted_ids[row["same_as_row"]]
                 duplicates.append({"id": rid, "title": item["title"], "doi": doi})
                 continue
             values = {col: str(item.get(col, "") or "") for col in sorted(TEXT_COLUMNS)}
             values["electronic_resource_number"] = doi
+            values["year"] = values["year"].strip()
             styles = add_style("", [c for c in STYLE_IDS if values.get(c)])
             cols = list(values) + ["reference_type", "text_styles"]
             vals = [sqltext(v) for v in values.values()] + ["0", sqltext(styles)]
@@ -584,10 +635,7 @@ def import_records(session, items, batch_name="", topic_groups=None):
             now = int(time.time())
             bridge(p / "data", [f"INSERT INTO refs_ext (refs_id,reference_type2,enw_record_id,enw_db_id,record_properties,reserved1,reserved2,reserved5) VALUES ({rid},0,0,'',{sqltext('<xml><record-properties><collections_d/></record-properties></xml>')},{now},{now},'0')"])
             imported.append({"id": rid, "title": item["title"], "doi": doi, "metadata_source": item.get("metadata_source", "")})
-            if doi:
-                doi_index[doi] = [rid]
-            title_index[key] = [rid]
-            existing.append({"id": str(rid), "title": item["title"], "year": values["year"], "electronic_resource_number": doi})
+            inserted_ids[row["row"]] = rid
         ids = [r["id"] for r in imported + duplicates]
         batch_name = batch_name or ("导入_" + dt.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + session[:6])
         made_groups = [assign_group(p, batch_name, ids, "导入批次")]
@@ -744,8 +792,9 @@ def acquire_source(session, record_id, pdf_path="", max_chars=45000, source_pref
                 raise ValueError("PDF has too little selectable text; OCR is required before conclusion extraction.")
             # Check full-text identity before enabling conclusions.
             doi = normalize_doi(record["electronic_resource_number"])
-            comparable = re.sub(r"\s+", "", text).lower()
-            if doi and not pdf_identity(text, record["title"], doi):
+            if not doi:
+                raise ValueError("Verify the record DOI before using PDF text.")
+            if not pdf_identity(text, record["title"], doi):
                 raise ValueError("The PDF's front-page title/DOI does not match the record. Verify attachment identity before using it.")
             kind, source = "pdf", str(pdf)
         if not text.strip():
